@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Perkenalan Dana Rakca</title>
+<style>
+:root{color-scheme:dark;--bg:#0b0f14;--box:#151c25;--ln:#2a3644;--fg:#e8eef4;--dim:#8fa0b2;--ac:#f5b942;--ok:#3ecf8e}
+*{box-sizing:border-box}body{margin:0 auto;max-width:520px;padding:14px;font:16px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+h1{font-size:1.3rem;margin:0}h2{font-size:1rem;margin:22px 0 8px}
+input,select,button,.btn{font:inherit;color:var(--fg);background:var(--box);border:1px solid var(--ln);border-radius:10px;padding:11px;cursor:pointer}
+input,select,.lebar{width:100%;margin-top:8px}.utama{background:var(--ac);color:#17120a;border-color:var(--ac);font-weight:700}
+button:disabled{opacity:.4}.baris{display:flex;gap:8px;margin-top:8px}.baris>*{flex:1;text-align:center}
+#hasil button{display:block;width:100%;text-align:left;margin-top:4px}.ok{color:var(--ok)}small,#status{color:var(--dim)}
+video,canvas{width:100%;border-radius:12px;margin-top:8px;background:#000}progress{width:100%;accent-color:var(--ok)}
+#kisi{display:grid;grid-template-columns:repeat(auto-fill,minmax(68px,1fr));gap:6px;margin-top:8px}
+#kisi button{padding:8px 2px}#kisi .penuh{background:var(--ok);color:#07140e}#kisi .sebagian{border:2px solid var(--ac)}
+[hidden]{display:none!important}#pesan{position:sticky;bottom:0;background:var(--bg);padding:8px 0;margin:0}
+</style></head><body>
+<h1>Perkenalan Dana Rakca</h1>
+<details id="atur"><summary>Pengaturan</summary>
+<input id="url" placeholder="URL web app Apps Script (.../exec)"><input id="sandi" type="password" placeholder="Kata sandi">
+<button class="lebar" id="hubung">Hubungkan</button></details>
+<h2>1. Cari nama</h2>
+<input id="cari" type="search" placeholder="Nama atau nomor kamar" autocomplete="off">
+<div id="hasil"></div><p id="terpilih"></p>
+<h2>2. Foto</h2>
+<video id="video" playsinline muted hidden></video><canvas id="kanvas" hidden></canvas>
+<div class="baris"><button id="buka" class="utama">Buka kamera</button><button id="jepret" class="utama" hidden>Jepret</button><button id="balik" hidden>Balik kamera</button><label class="btn">Galeri<input id="galeri" type="file" accept="image/*" hidden></label></div>
+<select id="mode" hidden><option value="stamp">Beri timestamp waktu foto diambil</option><option value="asli">Simpan apa adanya</option></select>
+<div class="baris"><button id="simpan" class="utama" disabled>Simpan ke Drive</button><button id="unduh" disabled>Unduh salinan</button></div>
+<p id="pesan" role="status"></p>
+<h2>3. Progres kamar</h2>
+<div id="total"></div><progress id="bar" value="0" max="1"></progress>
+<div class="baris"><select id="lantai"></select><select id="saring"><option value="">Semua kamar</option><option value="belum">Belum selesai</option></select></div>
+<div id="kisi"></div><p><small>Hijau: semua sudah. Garis kuning: sebagian. <span id="status"></span></small></p>
+<button id="segar" class="lebar">Segarkan status</button>
+<script src="https://cdn.jsdelivr.net/npm/exifr@7.1.3/dist/lite.umd.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let data=[],sudah=new Set(),orang=null,foto=null,aliran=null,pantau=null,gps=null,depan=false,urut=0,sibuk=false;
+const pesan=t=>$('pesan').textContent=t;
+const simpanLokal=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
+const ambil=k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}};
+const kunciOrang=o=>'DR-'+o[0]+'_'+o[1].replace(/[\\\/:*?"<>|]/g,'');
+const el=(tag,teks,klik,cls)=>{const e=document.createElement(tag);e.textContent=teks;e.onclick=klik;e.className=cls||'';return e};
+
+async function api(isi){
+  const r=await fetch($('url').value.trim(),{method:'POST',body:JSON.stringify({...isi,kunci:$('sandi').value})});
+  const j=await r.json();
+  if(j.error)throw new Error(j.error);
+  return j;
+}
+async function muatData(){
+  pesan('Menghubungkan...');
+  try{
+    const j=await api({aksi:'data'});
+    data=j.data;sudah=new Set(j.sudah);
+    simpanLokal('url',$('url').value);simpanLokal('sandi',$('sandi').value);
+    $('atur').open=false;pesan('Siap.');gambarProgres();
+  }catch(e){$('atur').open=true;pesan('Gagal terhubung: '+e.message)}
+}
+async function segarkan(){
+  if(!data.length)return;
+  try{sudah=new Set((await api({aksi:'status'})).sudah);gambarProgres();$('status').textContent='Diperbarui '+new Date().toLocaleTimeString('id-ID')}
+  catch(e){$('status').textContent='Gagal memperbarui'}
+}
+
+const rapi=s=>s.toLowerCase().replace(/[^a-z0-9 ]/g,'');
+const mirip=(k,teks)=>{let i=0;for(const c of teks)if(c===k[i])i++;return i===k.length};
+function cari(){
+  const kata=rapi($('cari').value.replace(/dr-?/i,'')).split(' ').filter(Boolean);
+  $('hasil').replaceChildren();
+  if(!kata.length)return;
+  data.map(o=>{
+    const t=rapi(o[1])+' '+o[0],bagian=t.split(' ');let skor=0;
+    for(const k of kata){
+      if(bagian.some(b=>b.startsWith(k)))skor+=3;else if(t.includes(k))skor+=2;else if(k.length>2&&bagian.some(b=>b[0]===k[0]&&mirip(k,b)))skor+=1;else return null;
+    }
+    return [skor,o];
+  }).filter(Boolean).sort((a,b)=>b[0]-a[0]).slice(0,8).forEach(([,o])=>
+    $('hasil').append(el('button',(sudah.has(kunciOrang(o))?'✓ ':'')+o[1]+' · DR-'+o[0],()=>pilih(o),sudah.has(kunciOrang(o))?'ok':'')));
+}
+function pilih(o){
+  if(sibuk)return;
+  orang=o;$('cari').value='';$('hasil').replaceChildren();
+  $('terpilih').textContent=o?'Dipilih: '+o[1]+' (DR-'+o[0]+')'+(sudah.has(kunciOrang(o))?' · sudah difoto':''):'';
+  gambar();
+}
+
+function gambarProgres(){
+  const kamar=new Map();
+  data.forEach(o=>{if(!kamar.has(o[0]))kamar.set(o[0],[]);kamar.get(o[0]).push(o)});
+  const selesai=r=>kamar.get(r).filter(o=>sudah.has(kunciOrang(o))).length;
+  const nomor=[...kamar.keys()].sort((a,b)=>a-b),n=data.filter(o=>sudah.has(kunciOrang(o))).length;
+  $('total').textContent=n+' dari '+data.length+' orang · '+nomor.filter(r=>selesai(r)===kamar.get(r).length).length+' dari '+nomor.length+' kamar selesai';
+  $('bar').max=data.length||1;$('bar').value=n;
+  $('kisi').replaceChildren(...nomor.filter(r=>Math.floor(r/100)==$('lantai').value).filter(r=>!$('saring').value||selesai(r)<kamar.get(r).length).map(r=>{
+    const s=selesai(r),t=kamar.get(r).length;
+    const b=el('button',r+' '+s+'/'+t,()=>{
+      $('hasil').replaceChildren(...kamar.get(r).map(o=>el('button',(sudah.has(kunciOrang(o))?'✓ ':'')+o[1],()=>pilih(o),sudah.has(kunciOrang(o))?'ok':'')));
+      $('cari').scrollIntoView({behavior:'smooth'});
+    },s===t?'penuh':s?'sebagian':'');
+    return b;
+  }));
+}
+
+function tutup(){
+  if(aliran)aliran.getTracks().forEach(t=>t.stop());
+  if(pantau!==null)navigator.geolocation.clearWatch(pantau);
+  aliran=pantau=null;$('video').hidden=$('jepret').hidden=$('balik').hidden=true;$('buka').hidden=false;
+}
+async function buka(){
+  tutup();foto=null;gps=null;gambar();
+  try{
+    aliran=await navigator.mediaDevices.getUserMedia({video:{facingMode:depan?'user':'environment',width:{ideal:1920},height:{ideal:1440}}});
+    $('video').srcObject=aliran;await $('video').play();
+    $('video').hidden=$('jepret').hidden=$('balik').hidden=false;$('buka').hidden=true;
+    pantau=navigator.geolocation.watchPosition(p=>{gps=p.coords;pesan('GPS siap (akurasi ±'+Math.round(gps.accuracy)+' m)')},()=>pesan('GPS tidak terbaca. Periksa izin lokasi.'),{enableHighAccuracy:true});
+  }catch(e){pesan('Kamera tidak bisa dibuka: '+e.message)}
+}
+async function pasang(sumber,lebar,tinggi,waktu,lokasi,kamera,file){
+  const ini=++urut,s=Math.min(1,2000/Math.max(lebar,tinggi)),c=document.createElement('canvas');
+  c.width=lebar*s;c.height=tinggi*s;
+  if(lebar)c.getContext('2d').drawImage(sumber,0,0,c.width,c.height);
+  const baru={dasar:lebar?c:null,waktu,lokasi,kamera,file,alamat:''};
+  foto=null;$('mode').hidden=kamera;$('mode').value='stamp';gambar();
+  if(lokasi){
+    pesan('Mencari alamat...');
+    try{baru.alamat=(await api({aksi:'alamat',lat:lokasi.latitude,lng:lokasi.longitude})).alamat}catch(e){}
+  }
+  if(ini!==urut)return;
+  foto=baru;pesan(!lokasi?'Tanpa data GPS.':baru.alamat?'Periksa hasilnya, lalu simpan.':'Alamat tidak ditemukan, hanya koordinat.');gambar();
+}
+const asli=()=>foto&&!foto.kamera&&$('mode').value==='asli';
+function gambar(){
+  const c=$('kanvas'),g=c.getContext('2d'),b=foto&&foto.dasar;
+  c.hidden=!b;
+  if(b){
+    c.width=b.width;c.height=b.height;g.drawImage(b,0,0);
+    if(!asli()&&foto.waktu&&orang){
+      const f=Math.max(15,Math.min(c.width,c.height)*.033),maks=c.width-f;
+      g.font='600 '+f+'px system-ui,sans-serif';
+      const baris=[foto.waktu.toLocaleString('id-ID',{dateStyle:'full',timeStyle:'medium'}),'DR-'+orang[0]+' - '+orang[1]];
+      let l='';
+      foto.alamat.split(' ').forEach(k=>{if(l&&g.measureText(l+' '+k).width>maks){baris.push(l);l=k}else l=l?l+' '+k:k});
+      if(l)baris.push(l);
+      const p=foto.lokasi;
+      baris.push(p?p.latitude.toFixed(6)+', '+p.longitude.toFixed(6):'Lokasi tidak tersedia');
+      const h=f*1.35,atas=c.height-h*baris.length-f;
+      g.fillStyle='rgba(0,0,0,.6)';g.fillRect(0,atas,c.width,c.height-atas);
+      g.fillStyle='#fff';g.textBaseline='top';
+      baris.forEach((t,i)=>g.fillText(t,f/2,atas+f/2+i*h,maks));
+    }
+    if(!asli()&&!foto.waktu)pesan('Foto ini tidak menyimpan waktu asli. Pilih "Simpan apa adanya" atau foto ulang.');
+  }
+  const siap=foto&&orang&&!sibuk&&(asli()||(foto.dasar&&foto.waktu));
+  $('simpan').disabled=!siap;$('unduh').disabled=!(siap&&foto.dasar);
+}
+
+$('buka').onclick=buka;
+$('balik').onclick=()=>{depan=!depan;buka()};
+$('jepret').onclick=()=>{
+  const v=$('video');if(!v.videoWidth)return;
+  pasang(v,v.videoWidth,v.videoHeight,new Date(),gps,true);tutup();$('buka').textContent='Foto ulang';
+};
+$('galeri').onchange=async e=>{
+  const file=e.target.files[0];e.target.value='';if(!file)return;
+  tutup();
+  let m={};try{m=await exifr.parse(file)||{}}catch(x){}
+  const img=new Image();img.src=URL.createObjectURL(file);
+  try{await img.decode()}catch(x){pesan('Browser tidak bisa menampilkan foto ini. Hanya bisa disimpan apa adanya.')}
+  pasang(img,img.naturalWidth,img.naturalHeight,m.DateTimeOriginal instanceof Date?m.DateTimeOriginal:null,m.latitude!=null?m:null,false,file);
+};
+$('mode').onchange=gambar;
+$('unduh').onclick=()=>{
+  const a=document.createElement('a');
+  a.href=asli()?URL.createObjectURL(foto.file):$('kanvas').toDataURL('image/jpeg',.9);
+  a.download=kunciOrang(orang)+'.'+(asli()?foto.file.name.split('.').pop():'jpg');a.click();
+};
+$('simpan').onclick=async()=>{
+  const o=orang,apa=asli();
+  sibuk=true;gambar();pesan('Menyimpan...');
+  try{
+    let url;
+    if(apa)url=await new Promise((ok,gagal)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=gagal;r.readAsDataURL(foto.file)});
+    else url=$('kanvas').toDataURL('image/jpeg',.9);
+    const j=await api({aksi:'simpan',kamar:o[0],nama:o[1],data:url.split(',')[1],mime:apa?foto.file.type:'image/jpeg',ext:apa?foto.file.name.split('.').pop().toLowerCase():'jpg'});
+    sudah.add(j.kunciNama);sibuk=false;foto=null;$('mode').hidden=true;gambarProgres();
+    const lanjut=data.find(x=>x[0]===o[0]&&!sudah.has(kunciOrang(x)));
+    pilih(lanjut||null);
+    pesan('Tersimpan: '+j.file+(lanjut?'. Berikutnya: '+lanjut[1]:'. Kamar DR-'+o[0]+' selesai!'));
+    if(navigator.vibrate)navigator.vibrate(100);
+  }catch(e){sibuk=false;gambar();pesan('Gagal menyimpan, foto masih ada. Coba lagi. ('+e.message+')')}
+};
+for(let i=2;i<=8;i++)$('lantai').add(new Option('Lantai '+i,i));
+$('cari').oninput=cari;$('lantai').onchange=$('saring').onchange=gambarProgres;
+$('hubung').onclick=muatData;$('segar').onclick=segarkan;
+setInterval(()=>{if(!document.hidden&&!sibuk)segarkan()},60000);
+$('url').value=ambil('url');$('sandi').value=ambil('sandi');
+if($('url').value)muatData();else{$('atur').open=true}
+</script></body></html>
